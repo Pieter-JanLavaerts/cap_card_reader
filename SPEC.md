@@ -144,3 +144,20 @@ https://github.com/gballet/go-libpcsclite/pull/10 — once merged, the
 - Only `identify`, `discover`, and `scan -gpo` change the card's ATC; the bank
   accepts codes within an ATC window, so an advanced counter is fine.
 - Traces mask the PIN block, so `-trace` output is safe to share.
+
+## Credits — the real heroes
+
+None of this would exist without **Saar Drimer, Steven J. Murdoch, and Ross
+Anderson**, whose paper reverse-engineered the (unpublished) CAP protocol and
+made the first public description of how these readers actually work:
+
+  **Optimised to Fail: Card Readers for Online Banking** (Financial
+  Cryptography 2009) — https://fc09.ifca.ai/papers/58_Optimized_to_fail.pdf
+
+Every hard part here — the dedicated CAP applet and its AIDs, the fixed CDOL
+terminal values, the 9F55/PSN prepend, and the 9F56 bit-filter reduction — is
+straight out of their work. This tool is just an implementation; they did the
+science. Thank you.
+
+Also indispensable: `zoobab`'s `EMVCAP` reference implementation and EFTlab's
+CAP documentation, which let the algorithm be cross-checked against known vectors.

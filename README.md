@@ -98,6 +98,15 @@ Flags: `-cid -atc -ac -iad -ipb -psn -mode {CAP|VISA} -digits N -all`.
     STATUS.md   short status summary
     SPEC.md     full technical write-up
 
+## Credits — the real heroes
+
+This tool is only an implementation. The actual reverse-engineering of the CAP
+protocol — the applet, the CDOL values, the PSN prepend, the bit filter, all of
+it — was done by **Saar Drimer, Steven J. Murdoch, and Ross Anderson** in
+*Optimised to Fail: Card Readers for Online Banking* (Financial Cryptography
+2009): https://fc09.ifca.ai/papers/58_Optimized_to_fail.pdf. They did the
+science; huge thanks to them.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). Provided "as is", without warranty; see the
