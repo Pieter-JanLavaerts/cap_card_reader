@@ -42,10 +42,12 @@ func main() {
 		if perr != nil {
 			err = perr
 		} else {
-			err = cmdIdentify(trace, pin, dateOverride)
+			err = cmdGenerateCAP(trace, false, pin, dateOverride, "")
 		}
+	case "sign":
+		err = cmdSign(trace, rest[1:])
 	default:
-		err = fmt.Errorf("unknown subcommand %q (use info | discover | scan | apps | getdata | identify <pin> | cap ...)", cmd)
+		err = fmt.Errorf("unknown subcommand %q (use info | discover | scan | apps | getdata | identify <pin> | sign <pin> <challenge> | cap ...)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -127,6 +129,7 @@ func cmdDiscover(trace bool) error {
 		for _, e := range entries {
 			fmt.Printf("  %-24s len %d\n", tagName2(e.tag), e.length)
 		}
+		fmt.Printf("MAS4C terminal inputs present: %t\n", hasMAS4CTerminalInputs(cd.PDOL, entries, capMode(cd.AID)))
 	}
 
 	if len(cd.IPB) > 0 {
@@ -143,34 +146,96 @@ func cmdDiscover(trace bool) error {
 	return nil
 }
 
-// cmdIdentify: the real CAP flow, gated so we never risk blocking the card.
-func cmdIdentify(trace bool, pin, dateOverride string) error {
+// cmdGenerateCAP runs the shared card flow for Identify and Sign.
+func cmdGenerateCAP(trace, debug bool, pin, dateOverride, challenge string) error {
+	logDebug := func(format string, args ...any) {
+		if debug {
+			fmt.Fprintf(os.Stderr, "sign: "+format+"\n", args...)
+		}
+	}
+	logDebug("opening PC/SC session")
+	block, err := pinBlock(pin)
+	if err != nil {
+		return err
+	}
 	s, err := Open(trace)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 
+	logDebug("selecting applet and reading card records")
 	cd, err := ReadApp(s)
 	if err != nil {
 		return err
 	}
 
+	logDebug("AID=%X PIN tries=%d CDOL1=%d bytes CDOL2=%d bytes IPB=%d bytes prepend PSN=%t",
+		cd.AID, cd.PINTries, len(cd.CDOL1), len(cd.Primitives[tagCDOL2]), len(cd.IPB), cd.PrependPSN)
+
 	// Gate: refuse if fewer than 2 PIN tries remain.
 	if cd.PINTries >= 0 && cd.PINTries < 2 {
 		return fmt.Errorf("PIN tries left = %d (< 2): refusing to risk blocking the card", cd.PINTries)
 	}
-	fmt.Printf("PIN tries remaining: %d\n", cd.PINTries)
+	if challenge == "" || trace {
+		fmt.Printf("PIN tries remaining: %d\n", cd.PINTries)
+	}
+	// Build CDOL1 data and request an ARQC via GENERATE AC.
+	if len(cd.CDOL1) == 0 {
+		return fmt.Errorf("no CDOL1 on card; cannot GENERATE AC")
+	}
+	entries, err := parseDOL(cd.CDOL1)
+	if err != nil {
+		return fmt.Errorf("parse CDOL1: %w", err)
+	}
+	if debug {
+		tags := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			tags = append(tags, fmt.Sprintf("%X/%d", entry.tag, entry.length))
+		}
+		logDebug("CDOL1 tags (tag/length): %s", strings.Join(tags, " "))
+		logDebug("issuer authentication flags (9F55)=%X", cd.Primitives[tagIAF])
+	}
+	mode := capMode(cd.AID)
+	var cdol2Data []byte
+	streamlined := false
+	if challenge != "" {
+		if err := validateSignApp(cd); err != nil {
+			return err
+		}
+		streamlined = hasMAS4CTerminalInputs(cd.PDOL, entries, mode)
+		logDebug("MAS4C terminal inputs present=%t", streamlined)
+		if !streamlined {
+			if cdol2 := cd.Primitives[tagCDOL2]; len(cdol2) > 0 {
+				entries2, err := parseDOL(cdol2)
+				if err != nil {
+					return fmt.Errorf("parse CDOL2: %w", err)
+				}
+				cdol2Data, _ = buildDOL(entries2, mode, dateOverride)
+			}
+		}
+	}
+	if dateOverride != "" && (challenge == "" || trace) {
+		fmt.Printf("Using 9A (transaction date) override = %s\n", dateOverride)
+	}
+	cdolData, fills := buildDOL(entries, mode, dateOverride)
+	if challenge != "" && (len(cdolData) > 255 || len(cdol2Data) > 255) {
+		return fmt.Errorf("card data exceeds the short GENERATE AC APDU limit")
+	}
+	if trace {
+		fmt.Println("CDOL1 data supplied:")
+		for _, f := range fills {
+			fmt.Printf("  %-24s %s\n", f.Name, f.Hex)
+		}
+	}
 
 	// VERIFY the PIN. Never retry on failure.
-	block, err := pinBlock(pin)
-	if err != nil {
-		return err
-	}
+	logDebug("sending VERIFY")
 	_, sw, err := s.Send(verifyPIN(block))
 	if err != nil {
 		return err
 	}
+	logDebug("VERIFY status=%04X", sw)
 	switch {
 	case sw == 0x9000:
 		// verified
@@ -182,36 +247,58 @@ func cmdIdentify(trace bool, pin, dateOverride string) error {
 		return fmt.Errorf("VERIFY: %s", swString(sw))
 	}
 
-	// Build CDOL1 data and request an ARQC via GENERATE AC.
-	if len(cd.CDOL1) == 0 {
-		return fmt.Errorf("no CDOL1 on card; cannot GENERATE AC")
-	}
-	entries, err := parseDOL(cd.CDOL1)
-	if err != nil {
-		return fmt.Errorf("parse CDOL1: %w", err)
-	}
-	mode := capMode(cd.AID)
-	if dateOverride != "" {
-		fmt.Printf("Using 9A (transaction date) override = %s\n", dateOverride)
-	}
-	cdolData, fills := buildDOL(entries, mode, dateOverride)
-	if trace {
-		fmt.Println("CDOL1 data supplied:")
-		for _, f := range fills {
-			fmt.Printf("  %-24s %s\n", f.Name, f.Hex)
-		}
-	}
-
+	logDebug("requesting ARQC with %d bytes of CDOL1 data", len(cdolData))
 	resp, sw, err := s.Send(generateAC(0x80, cdolData))
 	if err != nil {
 		return err
 	}
+	logDebug("first GENERATE AC status=%04X response length=%d", sw, len(resp))
 	if sw != 0x9000 {
 		return fmt.Errorf("GENERATE AC: %s", swString(sw))
 	}
 	cid, atc, ac, iad, err := parseGenAC(resp)
 	if err != nil {
 		return err
+	}
+
+	if challenge != "" {
+		logDebug("first cryptogram CID=%X ATC length=%d AC length=%d IAD length=%d", cid, len(atc), len(ac), len(iad))
+		needsCompletion, err := signCryptogramNeedsCompletion(cid, atc, ac)
+		if err != nil {
+			return err
+		}
+		if streamlined {
+			logDebug("using the streamlined MAS4C flow; skipping CDOL2")
+		} else if !needsCompletion {
+			logDebug("card returned AAC to the ARQC request; skipping CDOL2")
+		}
+		if needsCompletion && len(cdol2Data) > 0 {
+			// Close the offline transaction. The token uses the first response.
+			logDebug("requesting AAC with %d bytes of CDOL2 data", len(cdol2Data))
+			_, sw, err := s.Send(generateAC(0x00, cdol2Data))
+			if err != nil {
+				return fmt.Errorf("GENERATE AC (AAC): %w", err)
+			}
+			logDebug("second GENERATE AC status=%04X", sw)
+			if sw != 0x9000 {
+				return fmt.Errorf("GENERATE AC (AAC): %s", swString(sw))
+			}
+		}
+		logDebug("applying Mode 2 transaction data signing to the first cryptogram")
+		signedAC, err := signCryptogram(ac, challenge)
+		if err != nil {
+			return err
+		}
+		var psn []byte
+		if cd.PrependPSN {
+			psn = cd.PSN
+		}
+		res, err := CAPToken(cd.IPB, psn, cid, atc, signedAC, iad, mode, 8)
+		if err != nil {
+			return err
+		}
+		fmt.Println(res.Token)
+		return nil
 	}
 
 	// Print the raw GENERATE AC output so a token can be recomputed offline

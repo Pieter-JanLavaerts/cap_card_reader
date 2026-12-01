@@ -2,7 +2,7 @@
 
 A from-scratch Go tool that talks to an EMV **CAP** (Chip Authentication
 Program) bank card through a PC/SC reader and reproduces the steps a handheld
-"Identify" reader performs: `VERIFY PIN` → `GENERATE AC` → an 8-digit passcode.
+reader performs for Identify and Sign: `VERIFY PIN` → `GENERATE AC` → a CAP code.
 
 Pure-socket PC/SC via a patched `go-libpcsclite` (no cgo, no headers). Talks to
 `pcscd` directly.
@@ -48,6 +48,8 @@ By building or running this software you accept these terms.
 Needs Go (on this box: `export PATH=$PATH:/usr/lib/golang/bin`) and a running
 `pcscd` with a card in the reader.
 
+Sign was verified with an ING Belgium seven-digit challenge.
+
 ## Commands
 
 | Command | What it does | Touches the card? |
@@ -58,6 +60,7 @@ Needs Go (on this box: `export PATH=$PATH:/usr/lib/golang/bin`) and a running
 | `cardreader apps` | list every applet + probe the CAP AIDs | read-only |
 | `cardreader getdata` | GET DATA sweep across the proprietary tag space | read-only |
 | `cardreader identify [-date <hex>] <pin>` | full CAP flow → passcode | **VERIFY + bumps ATC** |
+| `cardreader sign [-debug] [-date <hex>] <pin> <challenge>` | CAP code bound to a six- or seven-digit challenge | **VERIFY + bumps ATC** |
 | `cardreader cap ...` | recompute a passcode offline from captured data | no card |
 
 ¹ `scan` is read-only unless you pass `-gpo` (which sends GPO and bumps the ATC).
@@ -66,6 +69,27 @@ Global flag `-trace` prints every APDU (the `VERIFY` PIN block is masked).
 
 `make` shortcuts: `make info` / `discover` / `scan` / `identify PIN=xxxx` /
 `cap ARGS="..."`.
+
+## Sign
+
+    cardreader sign <pin> 012345
+
+Enter the challenge exactly as shown, including leading zeroes. A seven-digit
+challenge displayed as `0123 456` can be entered as `"0123 456"` or `0123456`.
+Sign uses Belgian CAP Mode 2 with Transaction Data Signing (TDS) and
+requires a dedicated CAP applet with a 9F56 bit filter. It prints the CAP
+code. With `-trace`, the trace includes raw card data. Use `cardreader sign -debug <pin> <challenge>` to
+log card operations, status words, and cryptogram metadata on stderr. Debug
+output omits the PIN, challenge, cryptogram bytes, and generated code.
+
+## Offline Sign fuzzing
+
+    go test -run='^$' -fuzz='^FuzzSignCode$' -fuzztime=15s
+
+The fuzz target starts with synthetic card responses and mutates the response
+bytes and challenge. It exercises parsing, signing, and the Belgian bit filter
+without accessing a card or contacting ING. It checks local behavior. Bank
+acceptance requires an issuer-specific reference vector or a working reader.
 
 ## Offline recompute
 
@@ -82,10 +106,10 @@ Flags: `-cid -atc -ac -iad -ipb -psn -mode {CAP|VISA} -digits N -all`.
 
 ## Safety
 
-- `identify` refuses when the PIN try counter is below 2, and never retries a
+- `identify` and `sign` refuse when the PIN try counter is below 2, and never retries a
   rejected PIN (3 wrong tries block the card).
-- Only `identify`, `discover`, and `scan -gpo` change the card's ATC.
-- Traces mask the PIN block, so `-trace` output is safe to share.
+- Only `identify`, `sign`, `discover`, and `scan -gpo` change the card's ATC.
+- Traces mask the PIN block and contain other card and transaction data.
 
 ## Files
 
