@@ -117,10 +117,24 @@ Verified against `zoobab/EMVCAP`'s `generate_otp` and EFTlab's published vector
     cardreader apps                     list applets + probe CAP AIDs     (read-only)
     cardreader getdata                  GET DATA sweep                    (read-only)
     cardreader identify [-date <hex>] <pin>   generate the passcode       (VERIFY + bumps ATC)
+    cardreader sign [-debug] [-date <hex>] <pin> <challenge>
+                                        generate a transaction code (VERIFY + bumps ATC)
     cardreader cap <flags>              recompute offline (no card)
 
 `identify` auto-selects the CAP applet, auto-prepends the PSN, and applies the
 card's 9F56 filter. `-date <hex>` overrides the 9A transaction-date fill.
+`sign` takes a six- or seven-digit challenge and uses Belgian CAP Mode 2 with
+Transaction Data Signing. Both the amount and unpredictable number use
+the default of zero. The first card cryptogram is the DES CBC-MAC key
+for the packed decimal challenge with bit padding. The MAC replaces the
+cryptogram before the card's bit filter is applied. When PDOL requests
+five-byte Additional Terminal Capabilities with zero ATeC bytes and CDOL1
+carries terminal type `34`, Sign uses the single-command M/Chip Advance
+MAS4C flow. Otherwise, an ARQC and a present CDOL2 trigger an AAC request
+to close the offline transaction. See the M/Chip Advance Issuer Guide v2.2.2,
+§3.18 and appendices A and C. The guide refers to the separate PLA 2010
+specification for the full token-generation process.
+
 `cap` flags: `-cid -atc -ac -iad -ipb -psn -mode {CAP|VISA} -digits N -all`.
 Global `-trace` prints every APDU (PIN block masked).
 
@@ -140,10 +154,10 @@ https://github.com/gballet/go-libpcsclite/pull/10 — once merged, the
    lifetime, with a bounded retry on the connect race.
 
 ## Safety
-- `identify` refuses when PIN tries < 2 and never retries a rejected PIN.
-- Only `identify`, `discover`, and `scan -gpo` change the card's ATC; the bank
+- `identify` and `sign` refuse when PIN tries < 2 and never retries a rejected PIN.
+- Only `identify`, `sign`, `discover`, and `scan -gpo` change the card's ATC; the bank
   accepts codes within an ATC window, so an advanced counter is fine.
-- Traces mask the PIN block, so `-trace` output is safe to share.
+- Traces mask the PIN block and contain other card and transaction data.
 
 ## Credits — the real heroes
 

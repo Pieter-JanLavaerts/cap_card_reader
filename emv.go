@@ -154,7 +154,7 @@ type dolFill struct {
 	Hex  string
 }
 
-// buildDOL fills a DOL with CAP/offline-Identify defaults and returns the
+// buildDOL fills a DOL with CAP defaults and returns the
 // concatenated data plus a trace of what was supplied per entry.
 func buildDOL(entries []dolEntry, mode, dateOverride string) ([]byte, []dolFill) {
 	var data []byte
@@ -268,6 +268,7 @@ type CardData struct {
 	AIP        []byte
 	AFL        []byte
 	Primitives map[uint32][]byte // first value wins
+	PDOL       []dolEntry
 	CDOL1      []byte
 	IPB        []byte // 9F56
 	PAN        []byte
@@ -332,8 +333,8 @@ func ReadApp(s *Session) (*CardData, error) {
 	}
 	var pdol []byte
 	if t, ok := FindTLV(fciTLVs, tagPDOL); ok {
-		entries, _ := parseDOL(t.Value)
-		pdol, _ = buildDOL(entries, capMode(cd.AID), "")
+		cd.PDOL, _ = parseDOL(t.Value)
+		pdol, _ = buildDOL(cd.PDOL, capMode(cd.AID), "")
 	}
 
 	// 2. GET PROCESSING OPTIONS.
